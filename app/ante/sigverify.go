@@ -9,6 +9,7 @@ import (
 	txsigning "cosmossdk.io/x/tx/signing"
 	"github.com/celestiaorg/celestia-app/v12/pkg/secpverify"
 	"github.com/celestiaorg/celestia-app/v12/pkg/sigcache"
+	"github.com/celestiaorg/celestia-app/v12/pkg/tx/eip712"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -59,11 +60,18 @@ func cachedVerifier(sigCache *sigcache.Cache, record func(sigcache.Key)) ante.Si
 		if keyed && sigCache != nil && sigCache.Has(key) {
 			return nil
 		}
-		if _, single := sigData.(*signing.SingleSignatureData); single {
-			// Single signatures only: the SDK multisig error prints the key's Go type.
-			pubKey = secpverify.PubKey(pubKey)
+		single, ok := sigData.(*signing.SingleSignatureData)
+		var err error
+		if ok && eip712.IsMode(single.SignMode) && eip712.Enabled(signerData.ChainID) {
+			err = eip712.Verify(pubKey, signerData, txData, single.Signature)
+		} else {
+			if ok {
+				// Single signatures only: the SDK multisig error prints the key's Go type.
+				pubKey = secpverify.PubKey(pubKey)
+			}
+			err = authsigning.VerifySignature(ctx, pubKey, signerData, sigData, handler, txData)
 		}
-		if err := authsigning.VerifySignature(ctx, pubKey, signerData, sigData, handler, txData); err != nil {
+		if err != nil {
 			return err
 		}
 		if keyed && sigCache != nil {
