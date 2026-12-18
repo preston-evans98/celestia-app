@@ -5,6 +5,7 @@ import (
 
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
+	lean "github.com/cosmos/cosmos-sdk/crypto/keys/leansphincs"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256r1"
@@ -44,6 +45,8 @@ func TestPubKeySizeDecorator(t *testing.T) {
 		pubKeys []cryptotypes.PubKey
 		wantErr bool
 	}{
+		{"wrong leanSPHINCS length", []cryptotypes.PubKey{&lean.PubKey{Key: []byte{1}}}, true},
+		{"leanSPHINCS member", []cryptotypes.PubKey{multisig.NewLegacyAminoPubKey(1, []cryptotypes.PubKey{&lean.PubKey{Key: make([]byte, lean.PubKeySize)}})}, true},
 		{"valid secp256k1", []cryptotypes.PubKey{secp}, false},
 		{"valid ed25519", []cryptotypes.PubKey{ed}, false},
 		{"omitted key", []cryptotypes.PubKey{nil}, false},

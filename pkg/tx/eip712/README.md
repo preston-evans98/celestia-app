@@ -1,27 +1,42 @@
 # Native TIA signing with EIP-712
 
 This prototype runs on a fresh v13 `celestiadev` chain and the `test-app`
-harness. It does not enable signing on public networks. The wallet only needs
+harness. It does not enable signing on public networks. The wallet signs with
 `eth_signTypedData_v4`. The frontend derives the Celestia address, constructs
 the transaction and broadcasts the signed protobuf bytes through native RPC.
 
 ## Browser example
 
-Use [wallet.mjs](testdata/wallet.mjs) with a browser bundler and the packages
+Bundle [wallet.mjs](testdata/wallet.mjs) and [lean.mjs](testdata/lean.mjs) with the packages
 listed below. The example accepts integer micro-TIA and bigint account fields.
 Use an account that supports typed signing. A discovery signature derives the
 address locally, without an on-chain registration. Clear the cached identity and
-outstanding approvals when the selected account changes.
+outstanding approvals when the selected account or network changes.
+
+For leanSPHINCS, use an experimental LeanAccount v1 wallet and a trusted
+discovery verifier. The example uses the
+[local demo verifier](https://github.com/preston-evans98/celestia-app/tree/a17bcf73d0f4e44492ec6f2f2bb2fe0aab1f83ed/tools/tia-pq-demo)
+from the same origin. The helper checks the verified key and address before
+returning them. A secp256k1 wallet uses local key recovery and skips this call.
 
 ```js
-import { discover, sign } from "./wallet.mjs";
+import { discover, rotationRequest, sign } from "./wallet.mjs";
 
 const [eth] = await ethereum.request({ method: "eth_requestAccounts" });
-const { key, address } = await discover(ethereum, eth);
+const verifyLean = async request => {
+  const response = await fetch("/verify", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!response.ok) throw Error("Discovery verification failed");
+  return response.json();
+};
+const current = await discover(ethereum, eth, verifyLean);
+const { address } = current;
 // Fund this celestia1 address on the devnet before signing.
 // Supply live native account data and a fee estimate from your wallet API.
 const txBytes = await sign(ethereum, eth, {
-  key, accountNumber, sequence, fee, gasLimit, timeoutHeight,
+  ...current, accountNumber, sequence, fee, gasLimit, timeoutHeight,
 }, { kind: "StakeTIA", amount: 10_000_000n, validator });
 ```
 
@@ -38,8 +53,7 @@ For an ADR-034 account, pass the selected original Celestia address as
 and current key. Check that the discovered key matches the current key before
 asking the wallet to sign. Discovery alone derives only the default address
 for the key. After rotation, the same key may authorize several accounts.
-The SDK checks the current credential on-chain. This signing mode supports
-secp256k1 keys only.
+The SDK checks the current credential on-chain.
 
 Use native Bech32 addresses. Pass an optional printable ASCII `memo` of up to
 256 bytes alongside the fee. The prototype accepts one action, one signer,
@@ -64,12 +78,44 @@ independently of the EIP-712 encoding order.
 
 Mode 712 remains valid on the development network for compatibility with
 existing clients and blocks. Its original signatures are in
-[legacy.json](testdata/legacy.json). The browser example emits only mode 713
-for transactions. Address discovery uses its own unchanged typed message.
+[legacy.json](testdata/legacy.json). The browser example emits mode 713 for
+secp256k1 and 714 for leanSPHINCS. Discovery has its own typed message.
+
+## Native leanSPHINCS accounts and key rotation
+
+A new account uses the first 20 bytes of SHA-256 of the raw 36-byte key,
+encoded with the `celestia` Bech32 prefix. Fund it directly on the devnet.
+The first spend establishes the public key. No secp256k1 account is needed.
+
+To change an existing account, keep its original address. Ask the new
+wallet to sign an `AcceptCelestiaKey` proof committing to the ADR-034 chain ID,
+account number, address, key type and replacement public key. Then ask the
+current wallet to authorize the complete transaction, including that proof.
+Compare the full new key in the prompt with the key from the new wallet.
+
+```js
+const next = await discover(newProvider, newEth, verifyLean);
+const request = await rotationRequest(newProvider, next, accountAddress, accountNumber);
+const rotationBytes = await sign(ethereum, eth, {
+  ...current, accountAddress, accountNumber, sequence, fee, gasLimit, timeoutHeight,
+}, request);
+```
+
+Broadcast once and check the execution result. An invalid proof can cost a
+fee even if the key stays unchanged. Refresh the active key and sequence
+before signing again. Both secp256k1 and leanSPHINCS can authorize rotation
+to leanSPHINCS. The prototype excludes PQ multisig and validator keys.
+
+Mode 714 carries a 4-byte big-endian EVM chain ID and 20-byte EVM address
+followed by the 5,735-byte MetaMask v1 envelope. The supported wallet
+domains use chain IDs `1337` and `0x2a0f1895`. Celestia verifies possession
+of the active Cosmos key without querying Ethereum or tracking its account
+policy. Each PQ verification costs 25,000 gas on this devnet, plus the
+ordinary transaction byte costs. A PQ-to-PQ rotation verifies twice.
 
 ## Reproduce the signing fixtures
 
-In a temporary directory containing both example modules, run the following
+In a temporary directory containing the example .mjs files, run the following
 commands. Compare the result with [vectors.json](testdata/vectors.json).
 The fixture key is public and must never hold funds.
 
@@ -78,6 +124,13 @@ npm install --ignore-scripts viem@2.48.11 cosmjs-types@0.11.0 @cosmjs/encoding@0
 node vectors.mjs > vectors.json
 ```
 
-Run `go test ./pkg/tx/eip712 ./app/test -run 'TestWallet|TestEIP712'` from the
-repository root. The fixtures use a local viem signer through a mock provider.
+For the PQ fixture, run the linked local demo verifier and use its public
+discovery and stake captures. Compare the output with [lean.json](testdata/lean.json).
+
+```sh
+node lean-vector.mjs /path/to/tia-pq-demo/testdata/metamask.json > lean.json
+```
+
+Run `go test ./pkg/tx/eip712 ./app/test -run 'TestWallet|TestEIP712|TestLeanSPHINCS'`
+from the repository root.
 Test prompts with the intended wallet extensions before deploying a frontend.

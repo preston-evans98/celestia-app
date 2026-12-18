@@ -1,15 +1,20 @@
 package ante
 
 import (
+	storetypes "cosmossdk.io/store/types"
 	circuitante "cosmossdk.io/x/circuit/ante"
 	circuitkeeper "cosmossdk.io/x/circuit/keeper"
 	txsigning "cosmossdk.io/x/tx/signing"
 	"github.com/celestiaorg/celestia-app/v12/pkg/sigcache"
+	"github.com/celestiaorg/celestia-app/v12/pkg/tx/eip712"
 	blobante "github.com/celestiaorg/celestia-app/v12/x/blob/ante"
 	blob "github.com/celestiaorg/celestia-app/v12/x/blob/keeper"
 	fibreante "github.com/celestiaorg/celestia-app/v12/x/fibre/ante"
 	minfeekeeper "github.com/celestiaorg/celestia-app/v12/x/minfee/keeper"
+	lean "github.com/cosmos/cosmos-sdk/crypto/keys/leansphincs"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	ibcante "github.com/cosmos/ibc-go/v8/modules/core/ante"
@@ -126,4 +131,16 @@ func NewAnteHandler(
 	)
 }
 
-var DefaultSigVerificationGasConsumer = ante.DefaultSigVerificationGasConsumer
+// DefaultSigVerificationGasConsumer charges for each verification before
+// looking in the signature cache. Only mode 714 may use a leanSPHINCS key.
+func DefaultSigVerificationGasConsumer(meter storetypes.GasMeter, sig signing.SignatureV2, params authtypes.Params) error {
+	if _, ok := sig.PubKey.(*lean.PubKey); ok {
+		single, ok := sig.Data.(*signing.SingleSignatureData)
+		if !ok || single == nil || single.SignMode != eip712.LeanMode {
+			return sdkerrors.ErrInvalidPubKey.Wrap("expected a single leanSPHINCS wallet signature")
+		}
+		meter.ConsumeGas(lean.VerifyGas, "ante verify: leanSPHINCS")
+		return nil
+	}
+	return ante.DefaultSigVerificationGasConsumer(meter, sig, params)
+}

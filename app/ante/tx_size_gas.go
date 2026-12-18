@@ -8,6 +8,7 @@ import (
 	storetypes "cosmossdk.io/store/types"
 	"github.com/celestiaorg/celestia-app/v12/pkg/appconsts"
 	"github.com/cosmos/cosmos-sdk/codec/legacy"
+	lean "github.com/cosmos/cosmos-sdk/crypto/keys/leansphincs"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
@@ -90,6 +91,16 @@ func (cgts ConsumeTxSizeGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, sim
 				pubkey = signer.PubKey
 			}
 
+			// The leanSPHINCS envelope is fixed-width and has no Amino form.
+			if _, ok := pubkey.(*lean.PubKey); ok {
+				ctx.GasMeter().ConsumeGas(appconsts.TxSizeCostPerByte*(lean.WalletSignatureSize+2), "txSize")
+				continue
+			}
+			if _, ok := pubkey.(*multisig.LegacyAminoPubKey); ok {
+				if err := validatePubKeySize(pubkey); err != nil {
+					return ctx, err
+				}
+			}
 			// use stdsignature to mock the size of a full signature
 			simSig := legacytx.StdSignature{ //nolint:staticcheck // this will be removed when proto is ready
 				Signature: simSecp256k1Sig[:],

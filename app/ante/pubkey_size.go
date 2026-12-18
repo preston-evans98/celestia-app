@@ -4,6 +4,7 @@ import (
 	errorsmod "cosmossdk.io/errors"
 	"github.com/celestiaorg/celestia-app/v12/pkg/tx/eip712"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
+	lean "github.com/cosmos/cosmos-sdk/crypto/keys/leansphincs"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256r1"
@@ -35,14 +36,19 @@ func (PubKeySizeDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool,
 	}
 	// Check wallet signer records before the SDK pairs keys with account
 	// addresses. This also gates cached signatures, including on recheck.
-	if eip712.Enabled(ctx.ChainID()) {
-		if wrapped, ok := tx.(interface{ GetProtoTx() *txtypes.Tx }); ok {
-			infos := wrapped.GetProtoTx().GetAuthInfo().GetSignerInfos()
-			for _, info := range infos {
-				if eip712.IsMode(info.GetModeInfo().GetSingle().GetMode()) &&
-					(ctx.ConsensusParams().Version.GetApp() != 13 || len(infos) != 1 || info.PublicKey == nil) {
-					return ctx, sdkerrors.ErrUnauthorized.Wrap("EIP-712 requires v13 and one explicit public key")
+	if wrapped, ok := tx.(interface{ GetProtoTx() *txtypes.Tx }); ok {
+		infos := wrapped.GetProtoTx().GetAuthInfo().GetSignerInfos()
+		for _, info := range infos {
+			mode := info.GetModeInfo().GetSingle().GetMode()
+			pqKey := info.GetPublicKey().GetTypeUrl() == lean.TypeURL
+			if pqKey || mode == eip712.LeanMode {
+				if !eip712.Enabled(ctx.ChainID()) || !pqKey || mode != eip712.LeanMode {
+					return ctx, sdkerrors.ErrUnauthorized.Wrap("leanSPHINCS requires devnet signing mode 714")
 				}
+			}
+			if eip712.IsMode(mode) && eip712.Enabled(ctx.ChainID()) &&
+				(ctx.ConsensusParams().Version.GetApp() != 13 || len(infos) != 1 || info.PublicKey == nil) {
+				return ctx, sdkerrors.ErrUnauthorized.Wrap("EIP-712 requires v13 and one explicit public key")
 			}
 		}
 	}
@@ -70,6 +76,10 @@ func (PubKeySizeDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool,
 // A nil pk (omitted because the account already has one) is valid.
 func validatePubKeySize(pk cryptotypes.PubKey) error {
 	switch k := pk.(type) {
+	case *lean.PubKey:
+		if len(k.GetKey()) != lean.PubKeySize {
+			return errorsmod.Wrap(sdkerrors.ErrInvalidPubKey, "invalid leanSPHINCS public key size")
+		}
 	case nil:
 		return nil
 	case *secp256k1.PubKey:
