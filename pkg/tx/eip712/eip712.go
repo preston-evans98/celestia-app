@@ -1,6 +1,6 @@
 // Package eip712 verifies wallet signatures over native Celestia transactions.
 // Adapted from Damian Nolan's signing prototype (8aa8e5a93). The existing
-// secp256k1 public key and SDK verifier hook replace public key recovery.
+// SDK verifier hook supplies the authorized account key.
 package eip712
 
 import (
@@ -12,6 +12,7 @@ import (
 
 	txsigning "cosmossdk.io/x/tx/signing"
 	"github.com/celestiaorg/celestia-app/v12/pkg/appconsts"
+	lean "github.com/cosmos/cosmos-sdk/crypto/keys/leansphincs"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	"github.com/cosmos/cosmos-sdk/types/tx"
@@ -23,12 +24,18 @@ import (
 // the general SDK handler map, including its nested multisignature path.
 const Mode signing.SignMode = 713
 
+// LeanMode signs the same prompts with the devnet LeanAccount wrapper.
+const (
+	LeanMode     signing.SignMode = 714
+	changeKeyURL                  = "/cosmos.auth.v1beta1.MsgChangePubKey"
+)
+
 // The original devnet signed the action only through the primary type.
 // Retain its exact schema for replay, without trying a second signature.
 const legacyMode signing.SignMode = 712
 
 func IsMode(mode signing.SignMode) bool {
-	return mode == Mode || mode == legacyMode
+	return mode == Mode || mode == legacyMode || mode == LeanMode
 }
 
 // Enabled limits this experiment to new local v13 chains and the test harness.
@@ -36,41 +43,69 @@ func Enabled(chainID string) bool {
 	return appconsts.Version == 13 && (chainID == "celestiadev" || chainID == "test-app")
 }
 
-// Verify checks a low-S R || S signature. The client removes the recovery byte.
-// The SDK verifier hook supplies the account address and its authorized key
-// from state. After ADR-034 rotation that key derives a different address.
-// Digest binds the message sender to the account and AuthInfo to this key.
-// As for direct signing, the ante chain already meters one secp256k1 check.
+// Verify receives the authorized key and account address from the SDK.
+// After rotation this key can derive a different address. Digest binds the
+// sender to the actual account and AuthInfo to its current credential.
 func Verify(key cryptotypes.PubKey, signer txsigning.SignerData, data txsigning.TxData, signature []byte) error {
-	pk, ok := key.(*secp256k1.PubKey)
-	if !ok || pk == nil || len(pk.Key) != secp256k1.PubKeySize || len(signature) != 64 {
-		return errors.New("expected a secp256k1 key and 64-byte signature")
-	}
-	digest, err := Digest(signer, data, pk)
+	digest, err := Digest(signer, data, key)
 	if err != nil {
 		return err
 	}
-	if !gethcrypto.VerifySignature(pk.Key, digest, signature) {
-		return errors.New("invalid EIP-712 signature")
+	switch pk := key.(type) {
+	case *lean.PubKey:
+		if !pk.VerifyWallet(digest, signature) {
+			return errors.New("invalid leanSPHINCS wallet signature")
+		}
+	case *secp256k1.PubKey:
+		if len(signature) != 64 || !gethcrypto.VerifySignature(pk.Key, digest, signature) {
+			return errors.New("invalid EIP-712 signature")
+		}
+	default:
+		return errors.New("unsupported wallet public key")
 	}
 	return nil
+}
+
+func matchesKey(info *tx.SignerInfo, key cryptotypes.PubKey, mode signing.SignMode) bool {
+	if info == nil || info.PublicKey == nil {
+		return false
+	}
+	var pub []byte
+	var err error
+	switch pk := key.(type) {
+	case *lean.PubKey:
+		if mode != LeanMode || info.PublicKey.TypeUrl != lean.TypeURL || len(pk.GetKey()) != lean.PubKeySize {
+			return false
+		}
+		pub, err = pk.Marshal()
+	case *secp256k1.PubKey:
+		if pk == nil || len(pk.Key) != secp256k1.PubKeySize || (mode != Mode && mode != legacyMode) || info.PublicKey.TypeUrl != "/cosmos.crypto.secp256k1.PubKey" {
+			return false
+		}
+		pub, err = pk.Marshal()
+	default:
+		return false
+	}
+	return err == nil && bytes.Equal(info.PublicKey.Value, pub)
 }
 
 // Digest reconstructs the wallet prompt from the same bytes that the cache
 // keys and the strict SDK decoder executes. The SDK adapter omits some fields
 // (including tips), so do not use its converted AuthInfo for validation.
-func Digest(signer txsigning.SignerData, data txsigning.TxData, pk *secp256k1.PubKey) ([]byte, error) {
-	if !Enabled(signer.ChainID) || pk == nil || len(pk.Key) != secp256k1.PubKeySize ||
-		!address(signer.Address, "celestia") {
+func Digest(signer txsigning.SignerData, data txsigning.TxData, key cryptotypes.PubKey) ([]byte, error) {
+	if !Enabled(signer.ChainID) || !address(signer.Address, "celestia") {
 		return nil, errors.New("unsupported EIP-712 chain or signer")
 	}
 	// Bound the extra decoding work independently of the global tx size cap.
-	if len(data.BodyBytes) > 2048 || len(data.AuthInfoBytes) > 512 {
+	// Only a key change carries an additional fixed-size proof.
+	const actionLimit = 2048
+	if len(data.BodyBytes) > actionLimit+lean.WalletSignatureSize || len(data.AuthInfoBytes) > 512 {
 		return nil, errors.New("oversized wallet transaction")
 	}
 	var body tx.TxBody
 	var auth tx.AuthInfo
-	if body.Unmarshal(data.BodyBytes) != nil || len(body.Messages) != 1 ||
+	if body.Unmarshal(data.BodyBytes) != nil || len(body.Messages) != 1 || body.Messages[0] == nil ||
+		(len(data.BodyBytes) > actionLimit && body.Messages[0].TypeUrl != changeKeyURL) ||
 		len(body.ExtensionOptions) != 0 || len(body.NonCriticalExtensionOptions) != 0 {
 		return nil, errors.New("expected one wallet action without extensions")
 	}
@@ -80,9 +115,7 @@ func Digest(signer txsigning.SignerData, data txsigning.TxData, pk *secp256k1.Pu
 	}
 	info := auth.SignerInfos[0]
 	mode := info.GetModeInfo().GetSingle().GetMode()
-	pub, err := pk.Marshal()
-	if err != nil || !IsMode(mode) || info.Sequence != signer.Sequence ||
-		info.PublicKey == nil || info.PublicKey.TypeUrl != "/cosmos.crypto.secp256k1.PubKey" || !bytes.Equal(info.PublicKey.Value, pub) {
+	if !matchesKey(info, key, mode) || info.Sequence != signer.Sequence {
 		return nil, errors.New("unexpected wallet signer info")
 	}
 	primaryType, fields, err := describe(body.Messages[0], signer.Address, mode)
@@ -93,7 +126,7 @@ func Digest(signer txsigning.SignerData, data txsigning.TxData, pk *secp256k1.Pu
 	if err != nil {
 		return nil, err
 	}
-	if mode == Mode {
+	if mode != legacyMode {
 		fields = append([]field{{"network", signer.ChainID}}, fields...)
 		fields = append(fields, field{"fee", fee})
 	}

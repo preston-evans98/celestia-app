@@ -2,7 +2,9 @@ package ante
 
 import (
 	"github.com/celestiaorg/celestia-app/v12/pkg/appconsts"
+	"github.com/celestiaorg/celestia-app/v12/pkg/tx/eip712"
 	fibretypes "github.com/celestiaorg/celestia-app/v12/x/fibre/types"
+	lean "github.com/cosmos/cosmos-sdk/crypto/keys/leansphincs"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -54,6 +56,12 @@ func (d KeyRotationDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bo
 		}
 		if appVersion < appconsts.KeyRotationAppVersion {
 			return ctx, sdkerrors.ErrNotSupported.Wrapf("MsgChangePubKey is not supported before app version %d (current %d)", appconsts.KeyRotationAppVersion, appVersion)
+		}
+		if m.PubKey != nil && m.PubKey.TypeUrl == lean.TypeURL {
+			pk, ok := m.PubKey.GetCachedValue().(*lean.PubKey)
+			if !eip712.Enabled(ctx.ChainID()) || appVersion != 13 || !ok || len(pk.GetKey()) != lean.PubKeySize || len(m.PubKeySignature) != lean.WalletSignatureSize {
+				return ctx, sdkerrors.ErrInvalidPubKey.Wrap("invalid leanSPHINCS devnet rotation")
+			}
 		}
 		if n := len(tx.GetMsgs()); n != 1 {
 			return ctx, sdkerrors.ErrInvalidRequest.Wrapf("MsgChangePubKey must be the only message in its tx, got %d messages", n)

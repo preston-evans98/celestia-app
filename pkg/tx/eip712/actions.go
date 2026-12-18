@@ -1,15 +1,18 @@
 package eip712
 
 import (
+	"encoding/hex"
 	"errors"
 	"strconv"
 	"strings"
 
 	"github.com/celestiaorg/celestia-app/v12/pkg/appconsts"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	lean "github.com/cosmos/cosmos-sdk/crypto/keys/leansphincs"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/bech32"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	bank "github.com/cosmos/cosmos-sdk/x/bank/types"
 	distribution "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	gov "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
@@ -56,6 +59,17 @@ func describe(msg *codectypes.Any, signer string, mode signing.SignMode) (string
 	var amount sdk.Coin
 	var target field
 	switch msg.TypeUrl {
+	case changeKeyURL:
+		var m authtypes.MsgChangePubKey
+		if mode == legacyMode || m.Unmarshal(msg.Value) != nil || m.Address != signer || m.PubKey == nil ||
+			m.PubKey.TypeUrl != lean.TypeURL || len(m.PubKeySignature) != lean.WalletSignatureSize {
+			return "", nil, invalid
+		}
+		var key lean.PubKey
+		if key.Unmarshal(m.PubKey.Value) != nil || len(key.Key) != lean.PubKeySize {
+			return "", nil, invalid
+		}
+		return "RotateCelestiaKey", prompt("Rotate to leanSPHINCS", field{"newPublicKey", "0x" + hex.EncodeToString(key.Key)}), nil
 	case "/cosmos.bank.v1beta1.MsgSend":
 		var m bank.MsgSend
 		if m.Unmarshal(msg.Value) != nil || m.FromAddress != signer || len(m.Amount) != 1 || !address(m.ToAddress, "celestia") {

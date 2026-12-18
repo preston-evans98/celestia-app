@@ -1,5 +1,6 @@
 // Browser example. Supply the compressed key from account discovery and
 // current native account data. Amounts are integer micro-TIA, never floats.
+import { changeProof, envelope, leanAddress, leanKey, rotate } from "./lean.mjs";
 import { fromBech32, toBech32 } from "@cosmjs/encoding";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -22,7 +23,7 @@ const EIP712Domain = [{ name: "name", type: "string" }, { name: "version", type:
 const address = key => toBech32("celestia", ripemd160(sha256(key)));
 
 // A distinct primary type prevents a discovery signature authorizing a payment.
-export async function discover(provider, ethereumAddress) {
+export async function discover(provider, ethereumAddress, verifyLean) {
   const typedData = {
     domain, primaryType: "DiscoverCelestiaAccount",
     types: { EIP712Domain, DiscoverCelestiaAccount: [
@@ -33,6 +34,15 @@ export async function discover(provider, ethereumAddress) {
   const signature = await provider.request({
     method: "eth_signTypedData_v4", params: [ethereumAddress, JSON.stringify(typedData)],
   });
+  if (signature.length === 11472) {
+    const lean = { chainId: await provider.request({ method: "eth_chainId" }), account: ethereumAddress };
+    const { key } = envelope(signature, lean);
+    // A commitment to the supplied key alone does not prove possession.
+    const verified = await verifyLean?.({ ...lean, typedData, signature });
+    if (verified?.valid !== true || verified.publicKey?.toLowerCase() !== bytesToHex(key) ||
+        verified.address !== leanAddress(key)) throw Error("Invalid leanSPHINCS discovery proof");
+    return { key, lean, address: verified.address };
+  }
   const pub = await recoverPublicKey({ hash: hashTypedData(typedData), signature });
   if (publicKeyToAddress(pub).toLowerCase() !== ethereumAddress.toLowerCase()) throw Error("Wallet account changed");
   const raw = hexToBytes(pub);
@@ -73,19 +83,29 @@ function action(from, { kind, amount, recipient, validator, toValidator, proposa
   }
 }
 
-export function prepare({ key, accountAddress, accountNumber, sequence, fee, gasLimit, timeoutHeight = 0n, memo = "" }, request) {
-  if (key.length !== 33 || ![2, 3].includes(key[0])) throw Error("Expected compressed key");
+// Ask the new wallet to prove possession. The current wallet signs the
+// returned action through sign(), using the original account's state.
+export async function rotationRequest(provider, { key, lean }, address, accountNumber) {
+  const typed = changeProof(network, domain, EIP712Domain, address, accountNumber, key);
+  const signature = await provider.request({
+    method: "eth_signTypedData_v4", params: [lean.account, JSON.stringify(typed)],
+  });
+  return { kind: "RotateCelestiaKey", newKey: key, proof: envelope(signature, lean, key).signature };
+}
+
+export function prepare({ key, lean, accountAddress, accountNumber, sequence, fee, gasLimit, timeoutHeight = 0n, memo = "" }, request) {
+  if (!lean && (key.length !== 33 || ![2, 3].includes(key[0]))) throw Error("Expected compressed key");
   if (memo.length > 256 || /[^ -~]/.test(memo)) throw Error("Invalid memo");
   // ADR-034 retains the selected account address when its key changes.
-  const from = accountAddress === undefined ? address(key) : accountAddress;
+  const from = accountAddress === undefined ? (lean ? leanAddress(key) : address(key)) : accountAddress;
   const { prefix, data } = fromBech32(from, 90);
   if (prefix !== "celestia" || ![20, 32].includes(data.length) || from !== toBech32(prefix, data)) {
     throw Error("Invalid Celestia account address");
   }
-  const [msg, details] = action(from, request);
+  const [msg, details] = request.kind === "RotateCelestiaKey" ? rotate(from, request) : action(from, request);
   const bodyBytes = encode(TxBody, { messages: [msg], memo, timeoutHeight });
   const authInfoBytes = encode(AuthInfo, {
-    signerInfos: [{ publicKey: pack(PubKey, { key }), modeInfo: { single: { mode: signedActionMode } }, sequence }],
+    signerInfos: [{ publicKey: lean ? leanKey(key) : pack(PubKey, { key }), modeInfo: { single: { mode: lean ? 714 : signedActionMode } }, sequence }],
     fee: { amount: [coin(fee)], gasLimit },
   });
   const doc = encode(SignDoc, { bodyBytes, authInfoBytes, chainId: network, accountNumber });
@@ -101,6 +121,7 @@ export function prepare({ key, accountAddress, accountNumber, sequence, fee, gas
     },
   };
   function finish(signature) {
+    if (lean) return encode(TxRaw, { bodyBytes, authInfoBytes, signatures: [envelope(signature, lean, key).signature] });
     const sig = hexToBytes(signature);
     if (sig.length !== 65 || ![0, 1, 27, 28].includes(sig[64])) throw Error("Invalid wallet signature");
     return encode(TxRaw, { bodyBytes, authInfoBytes, signatures: [sig.slice(0, 64)] });
