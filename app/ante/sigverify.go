@@ -9,9 +9,12 @@ import (
 	txsigning "cosmossdk.io/x/tx/signing"
 	"github.com/celestiaorg/celestia-app/v13/pkg/secpverify"
 	"github.com/celestiaorg/celestia-app/v13/pkg/sigcache"
+	"github.com/celestiaorg/celestia-app/v13/pkg/tx/eip712"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
@@ -32,6 +35,19 @@ func NewCachedSigVerificationDecorator(ak ante.AccountKeeper, signModeHandler *t
 }
 
 func (d CachedSigVerificationDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, next sdk.AnteHandler) (sdk.Context, error) {
+	// Gate before cache lookup, including on recheck. The SDK signing adapter
+	// requires explicit public keys before it can construct TxData.
+	if eip712.Enabled(ctx.ChainID()) {
+		if wrapped, ok := tx.(interface{ GetProtoTx() *txtypes.Tx }); ok {
+			infos := wrapped.GetProtoTx().GetAuthInfo().GetSignerInfos()
+			for _, info := range infos {
+				if eip712.IsMode(info.GetModeInfo().GetSingle().GetMode()) &&
+					(ctx.ConsensusParams().Version.GetApp() != 13 || len(infos) != 1 || info.PublicKey == nil) {
+					return ctx, sdkerrors.ErrUnauthorized.Wrap("EIP-712 requires v13 and one explicit public key")
+				}
+			}
+		}
+	}
 	var verified []sigcache.Key
 	verify := cachedVerifier(d.sigCache, func(key sigcache.Key) { verified = append(verified, key) })
 	newCtx, err := ante.NewSigVerificationDecorator(d.ak, d.signModeHandler, ante.WithSignatureVerifier(verify)).AnteHandle(ctx, tx, simulate, next)
@@ -59,11 +75,18 @@ func cachedVerifier(sigCache *sigcache.Cache, record func(sigcache.Key)) ante.Si
 		if keyed && sigCache != nil && sigCache.Has(key) {
 			return nil
 		}
-		if _, single := sigData.(*signing.SingleSignatureData); single {
-			// Single signatures only: the SDK multisig error prints the key's Go type.
-			pubKey = secpverify.PubKey(pubKey)
+		single, ok := sigData.(*signing.SingleSignatureData)
+		var err error
+		if ok && eip712.IsMode(single.SignMode) && eip712.Enabled(signerData.ChainID) {
+			err = eip712.Verify(pubKey, signerData, txData, single.Signature)
+		} else {
+			if ok {
+				// Single signatures only: the SDK multisig error prints the key's Go type.
+				pubKey = secpverify.PubKey(pubKey)
+			}
+			err = authsigning.VerifySignature(ctx, pubKey, signerData, sigData, handler, txData)
 		}
-		if err := authsigning.VerifySignature(ctx, pubKey, signerData, sigData, handler, txData); err != nil {
+		if err != nil {
 			return err
 		}
 		if keyed && sigCache != nil {
