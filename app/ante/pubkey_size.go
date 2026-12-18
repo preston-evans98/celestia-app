@@ -2,6 +2,7 @@ package ante
 
 import (
 	errorsmod "cosmossdk.io/errors"
+	"github.com/celestiaorg/celestia-app/v12/pkg/tx/eip712"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
@@ -9,6 +10,7 @@ import (
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 )
 
@@ -30,6 +32,19 @@ func (PubKeySizeDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool,
 	sigTx, ok := tx.(authsigning.SigVerifiableTx)
 	if !ok {
 		return ctx, errorsmod.Wrap(sdkerrors.ErrTxDecode, "invalid tx type")
+	}
+	// Check wallet signer records before the SDK pairs keys with account
+	// addresses. This also gates cached signatures, including on recheck.
+	if eip712.Enabled(ctx.ChainID()) {
+		if wrapped, ok := tx.(interface{ GetProtoTx() *txtypes.Tx }); ok {
+			infos := wrapped.GetProtoTx().GetAuthInfo().GetSignerInfos()
+			for _, info := range infos {
+				if eip712.IsMode(info.GetModeInfo().GetSingle().GetMode()) &&
+					(ctx.ConsensusParams().Version.GetApp() != 13 || len(infos) != 1 || info.PublicKey == nil) {
+					return ctx, sdkerrors.ErrUnauthorized.Wrap("EIP-712 requires v13 and one explicit public key")
+				}
+			}
+		}
 	}
 	pubKeys, err := sigTx.GetPubKeys()
 	if err != nil {
