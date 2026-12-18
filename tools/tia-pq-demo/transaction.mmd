@@ -1,0 +1,41 @@
+sequenceDiagram
+    autonumber
+    participant I as Wallet indexer
+    participant F as TIA frontend
+    participant W as Ethereum wallet
+    participant A as Celestia RPC + ante
+    participant V as Signature verifier
+    participant S as SDK state
+
+    F->>I: Look up accounts and multisig memberships
+    I-->>F: Balances, staking positions and history
+    F->>A: Query current key, account number and sequence
+    A-->>F: Account state and signing policy
+    Note over F: Fix participants, fee and SignDoc
+    F->>W: eth_signTypedData_v4 for each typed signer
+    W-->>F: Public key and wrapped PQ signature
+    Note over F,W: Local demo stops after Go verification
+
+    rect rgb(240, 234, 255)
+        F->>A: Broadcast native Cosmos TxRaw
+        A->>S: Read active key or multisig policy
+        S-->>A: Authoritative key and sequence
+        A->>A: Check activation, bounds, fees and gas
+        A->>V: SigVerificationDecorator calls verifier hook
+        opt Multisig
+            V->>V: Check threshold, bitmap and member order
+        end
+        loop Each supplied signature
+            alt EIP-712 mode
+                V->>V: Rebuild TIA digest and wallet wrapper
+                V->>V: Verify with authorized signer key
+            else Native mode
+                V->>V: Use SDK verification
+            end
+        end
+        V-->>A: Pass or reject the entire transaction
+    end
+    Note over A,S: Only execute included transactions that pass ante
+    A->>S: Execute native messages and commit results
+    S-->>I: Index committed events and account updates
+    I-->>F: Refresh transaction status and portfolio

@@ -1,0 +1,31 @@
+flowchart TD
+    IDX["Wallet indexer · KV store<br/>Credentials, memberships, balances, history"]
+    FE["TIA frontend<br/>Select account and participants<br/>Build SignDoc and typed message"]
+    WAL["Ethereum wallet<br/>eth_signTypedData_v4"]
+    IDX -.->|Read-only account data| FE
+    FE -->|Review action and fee| WAL
+    WAL -->|Wrapped signature and public key| FE
+    FE -->|Demo stops here| LAB["Local Go verifier<br/>No broadcast"]
+    FE -->|Proposed · signed Cosmos TxRaw| RPC["Celestia RPC"]
+    subgraph APP["celestia-app and Cosmos SDK · proposed transaction path"]
+      RPC --> DEC["Decode and bound input<br/>CheckTx and block validation"]
+      DEC --> ANTE["Existing ante chain<br/>Gate modes, check keys, charge gas"]
+      STATE[("x/auth account state<br/>Active key or multisig policy")] --> ANTE
+      ANTE --> SIG["SigVerificationDecorator<br/>Check sequence and call custom verifier"]
+      SIG --> POLICY{"Signing policy"}
+      POLICY -->|Single| MODE{"Signing mode"}
+      POLICY -->|Multisig| MS["Check threshold and bitmap<br/>Pair each signature with its member"]
+      MS -->|Each selected member| MODE
+      MODE -->|Native| SDK["SDK verifier"]
+      MODE -->|Typed| PQ["Rebuild TIA digest and wallet wrapper<br/>Verify with authorized key"]
+      SDK --> PASS{"All required checks pass?"}
+      PQ --> PASS
+      PASS -->|No| FAIL["Reject before message execution"]
+      PASS -->|Yes · block execution| EXEC["Bank, staking, distribution or governance"]
+      EXEC --> COMMIT["Commit state and publish results"]
+    end
+    COMMIT -.->|Committed events and state updates| IDX
+    classDef changed fill:#f0e6ff,stroke:#7839ba,color:#311558
+    classDef demo fill:#def7ed,stroke:#118664,color:#124b39
+    class ANTE,SIG,MS,PQ changed
+    class LAB demo

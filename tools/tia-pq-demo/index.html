@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Celestia · Post-quantum signing</title>
+  <link rel="icon" href="/celestia.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/ui.js"></script>
+</head>
+<body>
+  <header><div class="wrap row">
+    <div class="brand">
+      <img src="/celestia.svg" width="38" height="38" alt="">celestia<span>Signing lab</span>
+    </div>
+    <div class="badge">Local verification</div>
+  </div></header>
+  <main class="wrap">
+    <section class="hero">
+      <svg id="art" viewBox="0 0 1100 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true"></svg>
+      <div class="eyebrow" id="network">leanSPHINCS · EIP-712</div>
+      <h1>Post-quantum signing</h1>
+      <p id="intro">Try a temporary key or connect the experimental MetaMask extension.</p>
+      <div id="address" hidden></div>
+      <div class="buttons">
+        <button id="demo">Try test wallet</button>
+        <button id="connect">Connect wallet</button>
+        <button id="discover" hidden>Discover address</button>
+        <button id="reset" hidden>Disconnect</button>
+      </div>
+    </section>
+    <p id="status" role="status">Test only. No transaction is broadcast. Never send funds to these addresses.</p>
+    <div class="columns">
+      <section class="card">
+        <h2>Choose an action</h2>
+        <fieldset id="controls">
+          <div id="actions"></div>
+          <label id="destination" hidden>Recipient<input id="recipient" maxlength="90" autocomplete="off"></label>
+          <label id="source"><span id="validatorLabel">Stake to validator</span><select id="validator"></select></label>
+          <label id="target" hidden>To validator<select id="toValidator"></select></label>
+          <label id="payment">Amount <span class="amount"><input id="amount" inputmode="decimal" value="10" maxlength="25" autocomplete="off">TIA</span></label>
+          <label id="proposalID" hidden>Proposal number<input id="proposal" inputmode="numeric" value="1" maxlength="20"></label>
+          <label id="vote" hidden>Vote<select id="option">
+            <option value="1">Yes</option><option value="2">Abstain</option>
+            <option value="3">No</option><option value="4">No with veto</option>
+          </select></label>
+        </fieldset>
+        <p class="note">All amounts, validators and proposals are examples. The address format is experimental.</p>
+      </section>
+      <section class="card preview">
+        <div class="row"><h2>Signing preview</h2><button id="toggle" disabled>View JSON</button></div>
+        <div class="type row"><strong id="type"></strong><span>EIP-712</span></div>
+        <dl id="fields"></dl>
+        <pre id="json" hidden></pre>
+        <p id="hint" class="note"></p>
+        <button id="submit" disabled>Sign &amp; verify</button>
+      </section>
+    </div>
+    <section class="card result" id="result" hidden>
+      <div class="row"><h2 id="resultTitle"></h2><button id="download" disabled>Download JSON</button></div>
+      <dl><dt>Public key</dt><dd id="key"></dd><dt>Wrapped digest</dt><dd id="digest"></dd></dl>
+      <p class="note">The local verifier checks the signature against the included key. This does not establish ownership of an Ethereum account.</p>
+    </section>
+  </main>
+</body>
+</html>
